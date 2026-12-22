@@ -1,0 +1,675 @@
+From a6cdc087350894a34ed949249d9bb0b9ed5dcbd9 Mon Sep 17 00:00:00 2001
+From: Gary Lockyer <gary@catalyst.net.nz>
+Date: Wed, 20 May 2026 10:11:13 +1200
+Subject: [PATCH 1/5] CVE-2026-151236: lib:talloc:testsuite remove unread
+ global test_abort_stop
+
+Removed as it was declared and updated, but never read.  This triggers the
+clang 23 warning unused-but-set-global
+
+BUG: https://bugzilla.samba.org/show_bug.cgi?id=16520
+
+Signed-off-by: Gary Lockyer <gary@catalyst.net.nz>
+Reviewed-by: Douglas Bagnall <douglas.bagnall@catalyst.net.nz>
+Reviewed-by: Anoop C S <anoopcs@samba.org>
+(cherry picked from commit ed2aaa44d1f86fa250d988fc59a36338760caf00)
+---
+ testsuite.c | 2 --
+ 1 file changed, 2 deletions(-)
+
+diff --git a/testsuite.c b/testsuite.c
+index f9b98cf9cff..f22264d4a76 100644
+--- a/testsuite.c
++++ b/testsuite.c
+@@ -115,7 +115,6 @@ static double private_timeval_elapsed(struct timeval *tv)
+ 	} \
+ } while (0)
+ 
+-static unsigned int test_abort_count;
+ 
+ #if 0
+ static void test_abort_fn(const char *reason)
+@@ -133,7 +132,6 @@ static void test_abort_start(void)
+ 
+ static void test_abort_stop(void)
+ {
+-	test_abort_count = 0;
+ 	talloc_set_abort_fn(NULL);
+ }
+ 
+-- 
+2.56.1
+
+
+From 7b28a5004de7d13fa7002e3ff401218c2ac82d03 Mon Sep 17 00:00:00 2001
+From: Volker Lendecke <vl@samba.org>
+Date: Wed, 15 Jul 2026 11:58:55 +0200
+Subject: [PATCH 2/5] CVE-2026-151236: talloc: Add talloc_asprintf_addsep()
+
+See the comment in talloc.h for an explanation.
+
+BUG: https://bugzilla.samba.org/show_bug.cgi?id=16520
+
+Signed-off-by: Volker Lendecke <vl@samba.org>
+Reviewed-by: Stefan Metzmacher <metze@samba.org>
+(cherry picked from commit d227642a01bbfef7fa883b61357960357afa0938)
+---
+ ABI/talloc-2.4.4.sigs |  1 +
+ talloc.c              | 38 ++++++++++++++++++++++++++++++--------
+ talloc.h              | 20 ++++++++++++++++++++
+ 3 files changed, 51 insertions(+), 8 deletions(-)
+
+diff --git a/ABI/talloc-2.4.4.sigs b/ABI/talloc-2.4.4.sigs
+index 7499ecbc312..6c6f5eebbe0 100644
+--- a/ABI/talloc-2.4.4.sigs
++++ b/ABI/talloc-2.4.4.sigs
+@@ -15,6 +15,7 @@ _talloc_zero: void *(const void *, size_t, const char *)
+ _talloc_zero_array: void *(const void *, size_t, unsigned int, const char *)
+ talloc_asprintf: char *(const void *, const char *, ...)
+ talloc_asprintf_addbuf: void (char **, const char *, ...)
++talloc_asprintf_addsep: void (char **, const char *, const char *, ...)
+ talloc_asprintf_append: char *(char *, const char *, ...)
+ talloc_asprintf_append_buffer: char *(char *, const char *, ...)
+ talloc_autofree_context: void *(void)
+diff --git a/talloc.c b/talloc.c
+index 2f13a2c64a9..329c97ed1c8 100644
+--- a/talloc.c
++++ b/talloc.c
+@@ -2750,13 +2750,8 @@ _PUBLIC_ char *talloc_asprintf_append_buffer(char *s, const char *fmt, ...)
+ 	return s;
+ }
+ 
+-/*
+- * Function to make string-building simple by handling intermediate
+- * realloc failures. See for example commit a37ea9d750e1.
+- */
+-_PUBLIC_ void talloc_asprintf_addbuf(char **ps, const char *fmt, ...)
++static void talloc_vasprintf_addbuf(char **ps, const char *fmt, va_list ap)
+ {
+-	va_list ap;
+ 	char *s = *ps;
+ 	char *t = NULL;
+ 
+@@ -2764,9 +2759,7 @@ _PUBLIC_ void talloc_asprintf_addbuf(char **ps, const char *fmt, ...)
+ 		return;
+ 	}
+ 
+-	va_start(ap, fmt);
+ 	t = talloc_vasprintf_append_buffer(s, fmt, ap);
+-	va_end(ap);
+ 
+ 	if (t == NULL) {
+ 		/* signal failure to the next caller */
+@@ -2777,6 +2770,35 @@ _PUBLIC_ void talloc_asprintf_addbuf(char **ps, const char *fmt, ...)
+ 	}
+ }
+ 
++/*
++ * Function to make string-building simple by handling intermediate
++ * realloc failures. See for example commit a37ea9d750e1.
++ */
++_PUBLIC_ void talloc_asprintf_addbuf(char **ps, const char *fmt, ...)
++{
++	va_list ap;
++	va_start(ap, fmt);
++	talloc_vasprintf_addbuf(ps, fmt, ap);
++	va_end(ap);
++}
++
++_PUBLIC_ void talloc_asprintf_addsep(char **ps,
++				     const char *sep,
++				     const char *fmt,
++				     ...)
++{
++	va_list ap;
++	char *s = *ps;
++
++	if ((s != NULL) && (s[0] != '\0')) {
++		talloc_asprintf_addbuf(ps, "%s", sep);
++	}
++
++	va_start(ap, fmt);
++	talloc_vasprintf_addbuf(ps, fmt, ap);
++	va_end(ap);
++}
++
+ /*
+   alloc an array, checking for integer overflow in the array size
+ */
+diff --git a/talloc.h b/talloc.h
+index 62142d188f1..32f26024e9f 100644
+--- a/talloc.h
++++ b/talloc.h
+@@ -1625,6 +1625,26 @@ _PUBLIC_ char *talloc_vasprintf_append_buffer(char *s, const char *fmt, va_list
+ _PUBLIC_ void talloc_asprintf_addbuf(char **ps, const char *fmt, ...) \
+ 	PRINTF_ATTRIBUTE(2,3);
+ 
++/**
++ * @brief Build up a string buffer of multiple elements with a separator
++ *
++ * @param[in] ps Pointer to the talloc'ed string to be extended
++ * @param[in] fmt The format string
++ * @param[in] ... The parameters used to fill fmt.
++ *
++ * If you want to build up "a,b,c" from "a", "b" and "c" you have to
++ * take care of the "," with custom code. This function assumes that
++ * "*ps" is prepared with talloc_strdup(.., "") and adds "sep" before
++ * the asprintf if "*ps" is not an empty string.
++ *
++ * It inherits memory allocation behaviour from
++ * talloc_asprintf_addbuf().
++ */
++_PUBLIC_ void talloc_asprintf_addsep(char **ps,
++				     const char *sep,
++				     const char *fmt,
++				     ...) PRINTF_ATTRIBUTE(3, 4);
++
+ /**
+  * @brief Format a string.
+  *
+-- 
+2.56.1
+
+
+From 4e597f908dd2f9f16d12c0abeb9d4922c901fdec Mon Sep 17 00:00:00 2001
+From: Andreas Schneider <asn@samba.org>
+Date: Fri, 20 Nov 2026 13:58:20 +0100
+Subject: [PATCH 3/5] CVE-2026-151236: lib: Fix spelling errors
+
+codespell 2.4.2 reports these spelling errors.
+
+BUG: https://bugzilla.samba.org/show_bug.cgi?id=16520
+
+Signed-off-by: Andreas Schneider <asn@samba.org>
+Reviewed-by: Anoop C S <anoopcs@samba.org>
+(cherry picked from commit 296f09b0e1ff5327c4fe77c4fe4337a753a16e00)
+[only the lib/talloc part]
+---
+ test_magic_differs.sh | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/test_magic_differs.sh b/test_magic_differs.sh
+index 1b6ba2e4d45..3f702e635bd 100755
+--- a/test_magic_differs.sh
++++ b/test_magic_differs.sh
+@@ -1,6 +1,6 @@
+ #!/bin/sh
+ # This test ensures that two different talloc processes do not use the same
+-# magic value to lessen the opportunity for transferrable attacks.
++# magic value to lessen the opportunity for transferable attacks.
+ 
+ echo "test: magic differs"
+ 
+-- 
+2.56.1
+
+
+From 5054ac03f8d522598d5f2bd75760b6ced261fe2d Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pavel=20Filipensk=C3=BD?= <pfilipensky@samba.org>
+Date: Fri, 18 Dec 2026 00:09:42 +0100
+Subject: [PATCH 4/5] CVE-2026-151236: talloc: Take a size_t count in the array
+ functions
+
+talloc_array(), talloc_zero_array(), talloc_array_size(),
+talloc_realloc() and talloc_realloc_zero() passed the count to
+functions taking "unsigned". Callers passing a size_t larger than
+UINT_MAX got a silently truncated, too small array (bug 16379).
+
+Add size_t variants of the four functions and point the macros at
+them. The "unsigned" functions remain for binaries built against older
+headers, so the ABI stays compatible and the version becomes 2.6.0.
+Code is only protected once it is rebuilt against the new talloc.h.
+
+BUG: https://bugzilla.samba.org/show_bug.cgi?id=16520
+
+Signed-off-by: Volker Lendecke <vl@samba.org>
+Reviewed-by: Stefan Metzmacher <metze@samba.org>
+---
+ ABI/talloc-2.4.4.sigs |   4 ++
+ talloc.c              |  92 ++++++++++++++++++++++++++++++++++----
+ talloc.h              | 100 +++++++++++++++++++++++++++++++++---------
+ talloc_guide.txt      |   6 +--
+ 4 files changed, 171 insertions(+), 31 deletions(-)
+
+diff --git a/ABI/talloc-2.4.4.sigs b/ABI/talloc-2.4.4.sigs
+index 6c6f5eebbe0..a6dcb8089f2 100644
+--- a/ABI/talloc-2.4.4.sigs
++++ b/ABI/talloc-2.4.4.sigs
+@@ -1,5 +1,6 @@
+ _talloc: void *(const void *, size_t)
+ _talloc_array: void *(const void *, size_t, unsigned int, const char *)
++_talloc_array_size_t: void *(const void *, size_t, size_t, const char *)
+ _talloc_free: int (void *, const char *)
+ _talloc_get_type_abort: void *(const void *, const char *, const char *)
+ _talloc_memdup: void *(const void *, const void *, size_t, const char *)
+@@ -7,12 +8,15 @@ _talloc_move: void *(const void *, const void *)
+ _talloc_pooled_object: void *(const void *, size_t, const char *, unsigned int, size_t)
+ _talloc_realloc: void *(const void *, void *, size_t, const char *)
+ _talloc_realloc_array: void *(const void *, void *, size_t, unsigned int, const char *)
++_talloc_realloc_array_size_t: void *(const void *, void *, size_t, size_t, const char *)
+ _talloc_realloc_array_zero: void *(const void *, void *, size_t, unsigned int, const char *)
++_talloc_realloc_array_zero_size_t: void *(const void *, void *, size_t, size_t, const char *)
+ _talloc_reference_loc: void *(const void *, const void *, const char *)
+ _talloc_set_destructor: void (const void *, int (*)(void *))
+ _talloc_steal_loc: void *(const void *, const void *, const char *)
+ _talloc_zero: void *(const void *, size_t, const char *)
+ _talloc_zero_array: void *(const void *, size_t, unsigned int, const char *)
++_talloc_zero_array_size_t: void *(const void *, size_t, size_t, const char *)
+ talloc_asprintf: char *(const void *, const char *, ...)
+ talloc_asprintf_addbuf: void (char **, const char *, ...)
+ talloc_asprintf_addsep: void (char **, const char *, const char *, ...)
+diff --git a/talloc.c b/talloc.c
+index 329c97ed1c8..aea9cc715b6 100644
+--- a/talloc.c
++++ b/talloc.c
+@@ -2802,7 +2802,10 @@ _PUBLIC_ void talloc_asprintf_addsep(char **ps,
+ /*
+   alloc an array, checking for integer overflow in the array size
+ */
+-_PUBLIC_ void *_talloc_array(const void *ctx, size_t el_size, unsigned count, const char *name)
++_PUBLIC_ void *_talloc_array_size_t(const void *ctx,
++				    size_t el_size,
++				    size_t count,
++				    const char *name)
+ {
+ 	if (count >= MAX_TALLOC_SIZE/el_size) {
+ 		return NULL;
+@@ -2813,7 +2816,10 @@ _PUBLIC_ void *_talloc_array(const void *ctx, size_t el_size, unsigned count, co
+ /*
+   alloc an zero array, checking for integer overflow in the array size
+ */
+-_PUBLIC_ void *_talloc_zero_array(const void *ctx, size_t el_size, unsigned count, const char *name)
++_PUBLIC_ void *_talloc_zero_array_size_t(const void *ctx,
++					 size_t el_size,
++					 size_t count,
++					 const char *name)
+ {
+ 	if (count >= MAX_TALLOC_SIZE/el_size) {
+ 		return NULL;
+@@ -2824,7 +2830,11 @@ _PUBLIC_ void *_talloc_zero_array(const void *ctx, size_t el_size, unsigned coun
+ /*
+   realloc an array, checking for integer overflow in the array size
+ */
+-_PUBLIC_ void *_talloc_realloc_array(const void *ctx, void *ptr, size_t el_size, unsigned count, const char *name)
++_PUBLIC_ void *_talloc_realloc_array_size_t(const void *ctx,
++					    void *ptr,
++					    size_t el_size,
++					    size_t count,
++					    const char *name)
+ {
+ 	if (count >= MAX_TALLOC_SIZE/el_size) {
+ 		return NULL;
+@@ -2836,11 +2846,11 @@ _PUBLIC_ void *_talloc_realloc_array(const void *ctx, void *ptr, size_t el_size,
+  * realloc an array, checking for integer overflow in the array size
+  * and zero out potential additional memory
+  */
+-_PUBLIC_ void *_talloc_realloc_array_zero(const void *ctx,
+-					  void *ptr,
+-					  size_t el_size,
+-					  unsigned count,
+-					  const char *name)
++_PUBLIC_ void *_talloc_realloc_array_zero_size_t(const void *ctx,
++						 void *ptr,
++						 size_t el_size,
++						 size_t count,
++						 const char *name)
+ {
+ 	size_t existing, newsize;
+ 	void *newptr = NULL;
+@@ -2865,6 +2875,72 @@ _PUBLIC_ void *_talloc_realloc_array_zero(const void *ctx,
+ 	return newptr;
+ }
+ 
++/*
++ * The array functions with an "unsigned" count, which silently
++ * truncated larger counts. They remain with their old prototypes
++ * for binaries built against a talloc.h before 2.6.0.
++ *
++ * talloc.h redirects source code calling them directly to the size_t
++ * variants above at build time with macros of the same names, so
++ * these macros have to be undefined here.
++ */
++#undef _talloc_array
++_PUBLIC_ void *_talloc_array(const void *ctx,
++			     size_t el_size,
++			     unsigned count,
++			     const char *name);
++_PUBLIC_ void *_talloc_array(const void *ctx,
++			     size_t el_size,
++			     unsigned count,
++			     const char *name)
++{
++	return _talloc_array_size_t(ctx, el_size, count, name);
++}
++
++#undef _talloc_zero_array
++_PUBLIC_ void *_talloc_zero_array(const void *ctx,
++				  size_t el_size,
++				  unsigned count,
++				  const char *name);
++_PUBLIC_ void *_talloc_zero_array(const void *ctx,
++				  size_t el_size,
++				  unsigned count,
++				  const char *name)
++{
++	return _talloc_zero_array_size_t(ctx, el_size, count, name);
++}
++
++#undef _talloc_realloc_array
++_PUBLIC_ void *_talloc_realloc_array(const void *ctx,
++				     void *ptr,
++				     size_t el_size,
++				     unsigned count,
++				     const char *name);
++_PUBLIC_ void *_talloc_realloc_array(const void *ctx,
++				     void *ptr,
++				     size_t el_size,
++				     unsigned count,
++				     const char *name)
++{
++	return _talloc_realloc_array_size_t(ctx, ptr, el_size, count, name);
++}
++
++#undef _talloc_realloc_array_zero
++_PUBLIC_ void *_talloc_realloc_array_zero(const void *ctx,
++					  void *ptr,
++					  size_t el_size,
++					  unsigned count,
++					  const char *name);
++_PUBLIC_ void *_talloc_realloc_array_zero(const void *ctx,
++					  void *ptr,
++					  size_t el_size,
++					  unsigned count,
++					  const char *name)
++{
++	return _talloc_realloc_array_zero_size_t(
++		ctx, ptr, el_size, count, name);
++}
++
+ /*
+   a function version of talloc_realloc(), so it can be passed as a function pointer
+   to libraries that want a realloc function (a realloc function encapsulates
+diff --git a/talloc.h b/talloc.h
+index 32f26024e9f..5ee8d2fad71 100644
+--- a/talloc.h
++++ b/talloc.h
+@@ -1168,10 +1168,26 @@ _PUBLIC_ void *talloc_reparent(const void *old_parent, const void *new_parent, c
+  * @see talloc()
+  * @see talloc_zero_array()
+  */
+-_PUBLIC_ void *talloc_array(const void *ctx, #type, unsigned count);
++_PUBLIC_ void *talloc_array(const void *ctx, #type, size_t count);
+ #else
+-#define talloc_array(ctx, type, count) (type *)_talloc_array(ctx, sizeof(type), count, #type)
+-_PUBLIC_ void *_talloc_array(const void *ctx, size_t el_size, unsigned count, const char *name);
++#define talloc_array(ctx, type, count) (type *)_talloc_array_size_t(ctx, sizeof(type), count, #type)
++_PUBLIC_ void *_talloc_array_size_t(const void *ctx,
++				    size_t el_size,
++				    size_t count,
++				    const char *name);
++/*
++ * Before talloc 2.6.0, _talloc_array() was the public function behind
++ * talloc_array() and talloc_array_size(), with an "unsigned" count,
++ * larger counts were silently truncated.
++ *
++ * talloc.c still provides _talloc_array() with its old prototype, so
++ * binaries built against an older talloc.h keep working.
++ *
++ * Source code calling _talloc_array() directly is redirected to
++ * _talloc_array_size_t() by this macro at build time.
++ */
++#define _talloc_array(ctx, el_size, count, name) \
++	_talloc_array_size_t(ctx, el_size, count, name)
+ #endif
+ 
+ #ifdef DOXYGEN
+@@ -1186,9 +1202,9 @@ _PUBLIC_ void *_talloc_array(const void *ctx, size_t el_size, unsigned count, co
+  *
+  * @return              The allocated result, NULL on error.
+  */
+-_PUBLIC_ void *talloc_array_size(const void *ctx, size_t size, unsigned count);
++_PUBLIC_ void *talloc_array_size(const void *ctx, size_t size, size_t count);
+ #else
+-#define talloc_array_size(ctx, size, count) _talloc_array(ctx, size, count, __location__)
++#define talloc_array_size(ctx, size, count) _talloc_array_size_t(ctx, size, count, __location__)
+ #endif
+ 
+ #ifdef DOXYGEN
+@@ -1210,7 +1226,7 @@ _PUBLIC_ void *talloc_array_size(const void *ctx, size_t size, unsigned count);
+  * @return              The allocated memory chunk, properly casted. NULL on
+  *                      error.
+  */
+-void *talloc_array_ptrtype(const void *ctx, const void *ptr, unsigned count);
++void *talloc_array_ptrtype(const void *ctx, const void *ptr, size_t count);
+ #else
+ #define talloc_array_ptrtype(ctx, ptr, count) (_TALLOC_TYPEOF(ptr))talloc_array_size(ctx, sizeof(*(ptr)), count)
+ #endif
+@@ -1250,13 +1266,26 @@ size_t talloc_array_length(const void *ctx);
+  *     if (ptr) memset(ptr, 0, sizeof(type) * count);
+  * @endcode
+  */
+-void *talloc_zero_array(const void *ctx, #type, unsigned count);
++void *talloc_zero_array(const void *ctx, #type, size_t count);
+ #else
+-#define talloc_zero_array(ctx, type, count) (type *)_talloc_zero_array(ctx, sizeof(type), count, #type)
+-_PUBLIC_ void *_talloc_zero_array(const void *ctx,
+-			 size_t el_size,
+-			 unsigned count,
+-			 const char *name);
++#define talloc_zero_array(ctx, type, count) (type *)_talloc_zero_array_size_t(ctx, sizeof(type), count, #type)
++_PUBLIC_ void *_talloc_zero_array_size_t(const void *ctx,
++					 size_t el_size,
++					 size_t count,
++					 const char *name);
++/*
++ * Before talloc 2.6.0, _talloc_zero_array() was the public function
++ * behind talloc_zero_array(), with an "unsigned" count, larger counts
++ * were silently truncated.
++ *
++ * talloc.c still provides _talloc_zero_array() with its old prototype,
++ * so binaries built against an older talloc.h keep working.
++ *
++ * Source code calling _talloc_zero_array() directly is redirected to
++ * _talloc_zero_array_size_t() by this macro at build time.
++ */
++#define _talloc_zero_array(ctx, el_size, count, name) \
++	_talloc_zero_array_size_t(ctx, el_size, count, name)
+ #endif
+ 
+ #ifdef DOXYGEN
+@@ -1292,8 +1321,25 @@ _PUBLIC_ void *_talloc_zero_array(const void *ctx,
+  */
+ _PUBLIC_ void *talloc_realloc(const void *ctx, void *ptr, #type, size_t count);
+ #else
+-#define talloc_realloc(ctx, p, type, count) (type *)_talloc_realloc_array(ctx, p, sizeof(type), count, #type)
+-_PUBLIC_ void *_talloc_realloc_array(const void *ctx, void *ptr, size_t el_size, unsigned count, const char *name);
++#define talloc_realloc(ctx, p, type, count) (type *)_talloc_realloc_array_size_t(ctx, p, sizeof(type), count, #type)
++_PUBLIC_ void *_talloc_realloc_array_size_t(const void *ctx,
++					    void *ptr,
++					    size_t el_size,
++					    size_t count,
++					    const char *name);
++/*
++ * Before talloc 2.6.0, _talloc_realloc_array() was the public function
++ * behind talloc_realloc(), with an "unsigned" count, larger counts
++ * were silently truncated.
++ *
++ * talloc.c still provides _talloc_realloc_array() with its old
++ * prototype, so binaries built against an older talloc.h keep working.
++ *
++ * Source code calling _talloc_realloc_array() directly is redirected
++ * to _talloc_realloc_array_size_t() by this macro at build time.
++ */
++#define _talloc_realloc_array(ctx, ptr, el_size, count, name) \
++	_talloc_realloc_array_size_t(ctx, ptr, el_size, count, name)
+ #endif
+ 
+ #ifdef DOXYGEN
+@@ -1321,12 +1367,26 @@ _PUBLIC_ void *talloc_realloc_zero(const void *ctx,
+ 				   size_t count);
+ #else
+ #define talloc_realloc_zero(ctx, p, type, count) \
+-	(type *)_talloc_realloc_array_zero(ctx, p, sizeof(type), count, #type)
+-_PUBLIC_ void *_talloc_realloc_array_zero(const void *ctx,
+-					  void *ptr,
+-					  size_t el_size,
+-					  unsigned count,
+-					  const char *name);
++	(type *)_talloc_realloc_array_zero_size_t(ctx, p, sizeof(type), count, #type)
++_PUBLIC_ void *_talloc_realloc_array_zero_size_t(const void *ctx,
++						 void *ptr,
++						 size_t el_size,
++						 size_t count,
++						 const char *name);
++/*
++ * Before talloc 2.6.0, _talloc_realloc_array_zero() was the public
++ * function behind talloc_realloc_zero(), with an "unsigned" count,
++ * larger counts were silently truncated.
++ *
++ * talloc.c still provides _talloc_realloc_array_zero() with its old
++ * prototype, so binaries built against an older talloc.h keep working.
++ *
++ * Source code calling _talloc_realloc_array_zero() directly is
++ * redirected to _talloc_realloc_array_zero_size_t() by this macro at
++ * build time.
++ */
++#define _talloc_realloc_array_zero(ctx, ptr, el_size, count, name) \
++	_talloc_realloc_array_zero_size_t(ctx, ptr, el_size, count, name)
+ #endif
+ 
+ #ifdef DOXYGEN
+diff --git a/talloc_guide.txt b/talloc_guide.txt
+index d6e3646a1bd..7726d446009 100644
+--- a/talloc_guide.txt
++++ b/talloc_guide.txt
+@@ -662,7 +662,7 @@ string. This is equivalent to::
+ 
+ 
+ =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
+-((type *)talloc_array(const void *ctx, type, unsigned int count);
++((type *)talloc_array(const void *ctx, type, size_t count);
+ 
+ The talloc_array() macro is equivalent to::
+ 
+@@ -673,14 +673,14 @@ returning NULL if the multiply overflows.
+ 
+ 
+ =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
+-void *talloc_array_size(const void *ctx, size_t size, unsigned int count);
++void *talloc_array_size(const void *ctx, size_t size, size_t count);
+ 
+ The talloc_array_size() function is useful when the type is not
+ known. It operates in the same way as talloc_array(), but takes a size
+ instead of a type.
+ 
+ =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
+-(typeof(ptr)) talloc_array_ptrtype(const void *ctx, ptr, unsigned int count);
++(typeof(ptr)) talloc_array_ptrtype(const void *ctx, ptr, size_t count);
+ 
+ The talloc_ptrtype() macro should be used when you have a pointer to an array
+ and want to allocate memory of an array to point at with this pointer. When compiling
+-- 
+2.56.1
+
+
+From 4e15d506f01f73dd9fedffb7f128ddbca79a720f Mon Sep 17 00:00:00 2001
+From: Volker Lendecke <vl@samba.org>
+Date: Mon, 14 Dec 2026 22:04:46 +0100
+Subject: [PATCH 5/5] CVE-2026-151236: talloc: Test array counts beyond
+ UINT_MAX
+
+BUG: https://bugzilla.samba.org/show_bug.cgi?id=16520
+
+Signed-off-by: Volker Lendecke <vl@samba.org>
+Reviewed-by: Stefan Metzmacher <metze@samba.org>
+---
+ testsuite.c | 66 +++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 66 insertions(+)
+
+diff --git a/testsuite.c b/testsuite.c
+index f22264d4a76..135ad7c619b 100644
+--- a/testsuite.c
++++ b/testsuite.c
+@@ -2243,6 +2243,70 @@ static bool test_magic_free_protection(void)
+ 	return true;
+ }
+ 
++static bool test_huge_count(void)
++{
++	void *root = NULL;
++	uint8_t *u = NULL;
++	uint8_t *u2 = NULL;
++	size_t huge;
++
++	printf("test: huge_count\n");
++
++	if (sizeof(size_t) <= sizeof(unsigned int)) {
++		printf("skip: huge_count [\nsize_t is not larger than "
++		       "unsigned int\n]\n");
++		return true;
++	}
++
++	/*
++	 * Can't overflow, size_t is larger than unsigned int. Converted to
++	 * "unsigned", this would be truncated to 5.
++	 */
++	huge = (size_t)UINT_MAX + 6;
++
++	root = talloc_new(NULL);
++	torture_assert("huge_count", root != NULL, "talloc_new failed\n");
++
++	u = talloc_array(root, uint8_t, huge);
++	torture_assert("huge_count",
++		       u == NULL,
++		       "talloc_array truncated the count\n");
++
++	u = talloc_zero_array(root, uint8_t, huge);
++	torture_assert("huge_count",
++		       u == NULL,
++		       "talloc_zero_array truncated the count\n");
++
++	u = talloc_array_size(root, 1, huge);
++	torture_assert("huge_count",
++		       u == NULL,
++		       "talloc_array_size truncated the count\n");
++
++	u = talloc_array(root, uint8_t, 7);
++	torture_assert("huge_count", u != NULL, "talloc_array failed\n");
++
++	u2 = talloc_realloc(root, u, uint8_t, huge);
++	torture_assert("huge_count",
++		       u2 == NULL,
++		       "talloc_realloc truncated the count\n");
++	torture_assert("huge_count",
++		       talloc_get_size(u) == 7,
++		       "talloc_realloc changed the array\n");
++
++	u2 = talloc_realloc_zero(root, u, uint8_t, huge);
++	torture_assert("huge_count",
++		       u2 == NULL,
++		       "talloc_realloc_zero truncated the count\n");
++	torture_assert("huge_count",
++		       talloc_get_size(u) == 7,
++		       "talloc_realloc_zero changed the array\n");
++
++	TALLOC_FREE(root);
++
++	printf("success: huge_count\n");
++	return true;
++}
++
+ static void test_reset(void)
+ {
+ 	talloc_set_log_fn(test_log_stdout);
+@@ -2331,6 +2395,8 @@ bool torture_local_talloc(struct torture_context *tctx)
+ 	ret &= test_magic_protection();
+ 	test_reset();
+ 	ret &= test_magic_free_protection();
++	test_reset();
++	ret &= test_huge_count();
+ 
+ 	test_reset();
+ 	talloc_disable_null_tracking();
+-- 
+2.56.1
+
